@@ -14,7 +14,7 @@ This repository contains the implementation of a **Hybrid HMM + Random Forest In
 ### Key Contributions
 
 - **Empirical finding**: Flow-level DNP3 Parser CSV features suppress attack-specific function codes through statistical aggregation (`mostCommonREQ_FUNC_CODE = 1` in every flow record, even Attacker captures). This is documented and demonstrated for the first time.
-- **Packet-level extraction**: PCAP parser using `tshark` that recovers true DNP3 function code sequences (COLD_RESTART, WARM_RESTART, DISABLE_UNSOLICITED, etc.) that flow-level CSV aggregation destroys.
+- **Packet-level diagnostic extraction (Track B, inference-only)**: PCAP parser using `tshark` that recovers true DNP3 function code sequences (COLD_RESTART, WARM_RESTART, DISABLE_UNSOLICITED, etc.) that flow-level CSV aggregation destroys. Used via `inference.py --pcap` for forensic analysis; not part of the trained RF model's feature set.
 - **First HMM application** on the Ithaca DNP3 dataset — per-class Gaussian HMMs model normal and attack-specific protocol state transitions.
 - **Zero false negatives** — Recall = 1.0000 across all 8 attack categories.
 
@@ -77,44 +77,52 @@ dnp3-hmm-ids/
 
 ## Architecture
 
-The system operates in two complementary tracks:
+The training/evaluation pipeline operates entirely on DNP3 Parser CSV features. The PCAP/tshark path (Track B) is a separate, optional inference-only path and is **not** part of the trained model's input.
 
 ```
-Raw PCAP Files          DNP3 Parser CSVs
-      |                        |
-      v                        v
-  tshark DNP3             Feature Engineering
-  Dissection              (Track A: 32 features)
-      |                        |
-      v                        |
-  Packet Event                 |
-  Stream                       |
-      |                        |
-      v                        |
-  Sliding Window               |
-  Sequences                    |
-      |                        |
-      v                        |
-  Per-Class Gaussian HMM       |
-  Scoring (LLR scores) --------|
-                               |
-                               v
-                    Combined Feature Matrix
-                    [Track A | HMM Scores]
-                               |
-                               v
-                    Random Forest Classifier
-                               |
-                               v
-                    Intrusion Decision
-                    (Normal / Attack)
+DNP3 Parser CSVs
+      |
+      v
+Feature Engineering
+(Track A: 32 features)
+      |
+      v
+Per-Class Gaussian HMM
+Scoring (LLR scores, 8-dim)
+      |
+      v
+Combined Feature Matrix
+[Track A (32) | HMM LLR scores (8)] = 40 features
+      |
+      v
+Random Forest Classifier
+(Binary + Multiclass)
+      |
+      v
+Intrusion Decision
+(Normal / Attack)
+
+
+--- Separate, inference-only path (python inference.py --pcap) ---
+
+Raw PCAP Files
+      |
+      v
+  tshark DNP3 Dissection
+      |
+      v
+  Packet Event Stream
+      |
+      v
+  Sliding Window Sequences   (Track B: diagnostic / forensic use only,
+                               not fed into the trained RF model)
 ```
 
-**Track B** recovers attack-specific DNP3 function codes (COLD_RESTART=13, WARM_RESTART=14, DISABLE_UNSOLICITED=21, etc.) that flow-level aggregation suppresses.
+**Per-class HMMs** are density estimators over a single flow's 32-dimensional Track A feature vector (not sequence models). They compute log-likelihood ratio scores: `LLR_c(x) = log P(x | attack_c HMM) - log P(x | normal HMM)`. Positive LLR means the observation is more consistent with an attack than with normal behavior.
 
-**Per-class HMMs** compute log-likelihood ratio scores: `LLR_c(x) = log P(x | attack_c HMM) - log P(x | normal HMM)`. Positive LLR means the observation is more consistent with an attack than with normal behavior.
+**Random Forest** combines all 40 features (32 Track A + 8 HMM LLR scores) into the final binary and multi-class predictions.
 
-**Random Forest** combines all 40 features (32 Track A + 8 HMM scores) into the final binary and multi-class predictions.
+**Track B** (`pcap_parser.py` / `sequence_builder.py`) recovers attack-specific DNP3 function codes (COLD_RESTART=13, WARM_RESTART=14, DISABLE_UNSOLICITED=21, etc.) that flow-level CSV aggregation suppresses. It runs only via `inference.py --pcap` for diagnostic/forensic purposes and does not contribute features to the trained RF model.
 
 ---
 
